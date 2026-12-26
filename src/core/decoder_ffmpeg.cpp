@@ -5,6 +5,7 @@
 
 #include "core/decoder.h"
 #include "core/util.h"
+#include "core/version.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -100,7 +101,7 @@ class FFmpegDecoder : public Decoder {
       av_dict_set(&opts, "icy", "1", 0);
       av_dict_set(&opts, "rw_timeout", "15000000", 0);  // microseconds
       av_dict_set(&opts, "timeout", "15000000", 0);
-      av_dict_set(&opts, "user_agent", "WimAnp/0.1", 0);
+      av_dict_set(&opts, "user_agent", "WimAnp/" WIMANP_VERSION_STRING, 0);
     }
     int r = avformat_open_input(&fmt_, location.c_str(), nullptr, &opts);
     av_dict_free(&opts);

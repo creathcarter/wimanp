@@ -125,6 +125,7 @@ void App::drawAbout() {
       y += iconSz + gfx_.px(10);
     }
   }
+  centred(Font::Body, about::kVersion, c4);
   centred(Font::Body, about::kBy, c4);
   centred(Font::Body, about::kAuthors, c4);
   centred(Font::Body, about::kCopyright, c4);

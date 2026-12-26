@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
-project(WimAnp VERSION 0.1.0 LANGUAGES C CXX)
+# The version lives in src/core/version.h (also used by the sources and the .rc file).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/version.h" WIMANP_VERSION_DEFINES REGEX "^#define WIMANP_VERSION_(MAJOR|MINOR) ")
+string(REGEX REPLACE ".*MAJOR ([0-9]+).*MINOR ([0-9]+).*" "\\1.\\2" WIMANP_VERSION "${WIMANP_VERSION_DEFINES}")
+project(WimAnp VERSION ${WIMANP_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -117,7 +120,7 @@ if(WIN32)
   enable_language(RC)
   set(WIMANP_PLATFORM_SOURCES src/platform/platform_win.cpp res/wimanp.rc)
   set_source_files_properties(res/wimanp.rc PROPERTIES
-                              OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/assets/icons/wimanp.ico")
+                              OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/assets/icons/wimanp.ico;${CMAKE_SOURCE_DIR}/src/core/version.h")
 else()
   set(WIMANP_PLATFORM_SOURCES src/platform/platform_stub.cpp)
 endif()

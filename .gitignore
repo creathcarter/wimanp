@@ -1,4 +1,5 @@
 build/
+dist/
 # Dependencies built from source by scripts/build-*.sh (tarballs, sources, build trees, installs)
 third_party/ffmpeg/
 third_party/sdl3/

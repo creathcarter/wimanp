@@ -9,6 +9,7 @@
 
 #include "core/playlist_io.h"
 #include "core/util.h"
+#include "core/version.h"
 #include "ui/about.h"
 
 namespace ui {
@@ -122,7 +123,7 @@ int App::run(int argc, char** argv) {
 }
 
 bool App::init(const std::vector<std::string>& files, bool enqueue) {
-  SDL_SetAppMetadata("WimAnp", "0.1.0", "app.wimanp.player");
+  SDL_SetAppMetadata("WimAnp", WIMANP_VERSION_STRING, "app.wimanp.player");
   SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
   SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
   SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");

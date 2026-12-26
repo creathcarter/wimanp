@@ -1,11 +1,12 @@
 #include <winver.h>
+#include "../src/core/version.h"
 
 // Icon id 1 is used for the exe, the window class and the tray icon.
 1 ICON "../assets/icons/wimanp.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION WIMANP_VERSION_MAJOR,WIMANP_VERSION_MINOR,0,0
+PRODUCTVERSION WIMANP_VERSION_MAJOR,WIMANP_VERSION_MINOR,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -15,8 +16,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "WimAnp music player"
       VALUE "ProductName", "WimAnp"
-      VALUE "FileVersion", "0.1.0"
-      VALUE "ProductVersion", "0.1.0"
+      VALUE "FileVersion", WIMANP_VERSION_STRING
+      VALUE "ProductVersion", WIMANP_VERSION_STRING
       VALUE "OriginalFilename", "wimanp.exe"
     END
   END
