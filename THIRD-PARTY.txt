@@ -1,0 +1,49 @@
+WimAnp - third-party components
+===============================
+
+WimAnp itself is licensed under the GNU General Public License v3
+(licenses/WimAnp-GPL-3.0.txt). wimanp.exe is statically linked: every component
+below is compiled into that single file (Noto Sans ships beside it). All of them
+are under licences compatible with distributing the combined work under GPL v3.
+
+Component        Version     Licence                                   Licence file(s) in licenses/
+---------------  ----------  ----------------------------------------  ----------------------------------------
+FFmpeg           9.1         LGPL 2.1 or later                         FFmpeg-LICENSE.md, FFmpeg-COPYING.LGPLv2.1.txt
+  (libavformat, libavcodec, libavutil, libswresample; audio-only build, no GPL or
+  non-free parts. Built from the official ffmpeg-9.1 release by
+  scripts/build-ffmpeg.sh, which also contains the full configure line and the two
+  small source changes applied: unused double/int32 transforms are left out of
+  libavutil/tx.c, and Schannel revocation checks soft-fail when the revocation
+  server is unreachable, in libavformat/tls_schannel.c.)
+SDL3             3.4.20      zlib licence                              SDL3-LICENSE.txt
+SDL3_ttf         3.2.2       zlib licence                              SDL3_ttf-LICENSE.txt
+FreeType         2.15.0      FreeType License (FTL), chosen over GPLv2  FreeType-LICENSE.txt, FreeType-FTL.txt, FreeType-GPLv2.txt
+HarfBuzz         15.2.0      Old MIT licence                           HarfBuzz-COPYING.txt
+Graphite2        1.3.15      LGPL 2.1+ / MPL 2.0 / GPL 2+ / MIT        Graphite2-LICENSE.txt, Graphite2-COPYING.txt
+  (used by HarfBuzz)
+libpng           1.6.59      libpng licence (PNG Reference Library)    libpng-LICENSE.txt
+  (used by FreeType)
+libopenmpt       0.8.10      BSD 3-clause                              libopenmpt-LICENSE.txt
+mpg123           1.33.7      LGPL 2.1                                  mpg123-COPYING.txt
+  (used by libopenmpt for MP3-compressed module samples)
+libvorbis        1.3.7       BSD 3-clause (Xiph.Org)                   libvorbis-COPYING.txt
+  (used by libopenmpt for Vorbis-compressed module samples)
+libogg           1.3.6       BSD 3-clause (Xiph.Org)                   libogg-COPYING.txt
+zlib             1.4         zlib licence                              zlib-LICENSE.txt
+  (used by FFmpeg, FreeType, libpng and libopenmpt)
+miniaudio        0.11.22     Public domain (Unlicense) or MIT-0        miniaudio-LICENSE.txt
+Noto Sans        2.015       SIL Open Font License 1.1                 NotoSans-OFL.txt (also OFL.txt beside the exe)
+GCC runtime      16.2.0      GPL 3 with the GCC Runtime Library        GCC-RUNTIME-LIBRARY-EXCEPTION.txt, GCC-COPYING3.txt
+  (libstdc++, libgcc)        Exception
+MinGW-w64        14.0.0      Various permissive (see file)             mingw-w64-runtime-COPYING.txt
+  runtime (CRT)
+winpthreads      14.0.0      MIT / BSD-style (see file)                winpthreads-COPYING.txt
+
+FreeType credit (required by the FTL): Portions of this software are copyright
+(c) 2026 The FreeType Project (https://freetype.org). All rights reserved.
+
+Sources: FFmpeg, SDL3, FreeType, HarfBuzz and libopenmpt are built from their
+official release tarballs by the scripts in scripts/ of the WimAnp repository;
+the other libraries are the static archives of the MSYS2 UCRT64 packages of the
+versions listed (mingw-w64-ucrt-x86_64-<name>), whose sources are available from
+https://github.com/msys2/MINGW-packages.

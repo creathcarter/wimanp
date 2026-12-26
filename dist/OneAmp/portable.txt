@@ -1,0 +1,1 @@
+Delete this file to make OneAmp store its settings in %APPDATA%\OneAmp instead of the config folder beside the executable.
