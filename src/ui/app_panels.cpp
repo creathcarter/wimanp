@@ -34,13 +34,14 @@ void App::openAbout() {
   overlay_ = Overlay::About;
   panelScroll_ = 0;
   popup_.open = false;
-  if (collapsed_) setCollapsed(false);
+  panelOpened();
   dirty_ = true;
 }
 
 void App::closeOverlay() {
   overlay_ = Overlay::None;
   panelScroll_ = 0;
+  panelClosed();
   dirty_ = true;
 }
 
@@ -74,9 +75,12 @@ void App::openTrackInfo(const std::string& location, uint64_t trackId) {
   overlay_ = Overlay::TrackInfo;
   panelScroll_ = 0;
   popup_.open = false;
-  if (collapsed_) setCollapsed(false);
+  panelOpened();
   dirty_ = true;
 }
+
+// Scrollbar of a panel (Options, About, Track Info): the same one the playlist has.
+void App::drawPanelScrollbar(float scroll) { drawScrollbar(panelContentPx_, panelViewPx_, scroll); }
 
 void App::panelWheel(float dy) {
   panelScroll_ = std::max(0.0f, panelScroll_ - dy * 3 * L_.rowH);
@@ -88,7 +92,7 @@ void App::drawAbout() {
   const Color c3 = colorFromHex(settings_.colors[2]);
   const Color c4 = colorFromHex(settings_.colors[3]);
   gfx_.fill(L_.list, c3);
-  gfx_.outline(L_.list, c2);
+  gfx_.outline(L_.list, mix(c3, colorFromHex(settings_.colors[0]), 0.35f));
   const float t = gfx_.line();
   SDL_FRect in{L_.list.x + t, L_.list.y + t, L_.list.w - 2 * t, L_.list.h - 2 * t};
   gfx_.setClip(&in);
@@ -149,7 +153,11 @@ void App::drawAbout() {
   y += gfx_.px(10);
   float contentH = y + panelScroll_ - top;
   panelScroll_ = std::clamp(panelScroll_, 0.0f, std::max(0.0f, contentH - in.h + gfx_.px(10)));
+  panelNeedListPx_ = contentH + gfx_.px(10) + (L_.list.h - in.h);
+  panelContentPx_ = contentH + gfx_.px(10);
+  panelViewPx_ = in.h;
   gfx_.setClip(nullptr);
+  drawPanelScrollbar(panelScroll_);
 }
 
 void App::drawTrackInfo() {
@@ -157,7 +165,7 @@ void App::drawTrackInfo() {
   const Color c3 = colorFromHex(settings_.colors[2]);
   const Color c4 = colorFromHex(settings_.colors[3]);
   gfx_.fill(L_.list, c3);
-  gfx_.outline(L_.list, c2);
+  gfx_.outline(L_.list, mix(c3, colorFromHex(settings_.colors[0]), 0.35f));
   const float t = gfx_.line();
   SDL_FRect in{L_.list.x + t, L_.list.y + t, L_.list.w - 2 * t, L_.list.h - 2 * t};
   gfx_.setClip(&in);
@@ -191,7 +199,11 @@ void App::drawTrackInfo() {
   y += gfx_.px(6);
   float contentH = y + panelScroll_ - top;
   panelScroll_ = std::clamp(panelScroll_, 0.0f, std::max(0.0f, contentH - in.h + gfx_.px(6)));
+  panelNeedListPx_ = contentH + gfx_.px(6) + (L_.list.h - in.h);
+  panelContentPx_ = contentH + gfx_.px(6);
+  panelViewPx_ = in.h;
   gfx_.setClip(nullptr);
+  drawPanelScrollbar(panelScroll_);
 }
 
 // ======================================================================= popup menu
@@ -310,9 +322,9 @@ void App::showContextMenu(float x, float y, Hit where) {
   }
   bool canRemove = menuRow_ >= 0 || playlist_.selectedCount() > 0;
   bool canInfo = !menuTargetLocation_.empty();
-  std::vector<std::string> items = {"Add Track",     "Remove Track",   "Track Info", "-",    "Save Playlist",
-                                    "Clear Playlist", "-",             "Options",    "About"};
-  std::vector<bool> disabled = {false, !canRemove, !canInfo, false, false, false, false, false, false};
+  std::vector<std::string> items = {"Add Track",     "Remove Track",  "Track Info",     "-", "Save Playlist",
+                                    "Load Playlist", "Clear Playlist", "-",             "Options", "About"};
+  std::vector<bool> disabled = {false, !canRemove, !canInfo, false, false, false, false, false, false, false};
   openPopup(x, y, items, -1,
             [this](int i) {
               switch (i) {
@@ -320,18 +332,19 @@ void App::showContextMenu(float x, float y, Hit where) {
                 case 1: removeMenuTrack(); break;
                 case 2: openTrackInfo(menuTargetLocation_, menuTargetId_); break;
                 case 4: savePlaylistDialog(); break;
-                case 5:
+                case 5: loadPlaylistDialog(); break;
+                case 6:
                   playlist_.clear();
                   meta_->cancelAll();
                   metaRequested_.clear();
                   listScroll_ = 0;
                   nextHint_ = -1;
                   break;
-                case 7:
+                case 8:
                   overlay_ = Overlay::None;
                   openOptions();
                   break;
-                case 8: openAbout(); break;
+                case 9: openAbout(); break;
                 default: break;
               }
             },

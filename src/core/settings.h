@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+#include "core/hotkey.h"
+
 namespace wimanp {
 
 enum class ReplayGainMode { Off = 0, Track = 1, Album = 2 };
@@ -21,12 +23,17 @@ struct Settings {
   // System
   bool minimizeToTray = true;
   bool globalHotkeys = true;
+  // Global hotkeys besides the media keys: play, pause, next, previous.
+  Hotkey hotkeys[kHotkeyCount] = {{kHotkeyCtrl | kHotkeyAlt, "W"}, {kHotkeyCtrl | kHotkeyAlt, "E"},
+                                  {kHotkeyCtrl | kHotkeyAlt, "R"}, {kHotkeyCtrl | kHotkeyAlt, "Q"}};
 
   // Player / window state
   bool shuffle = false;
   bool repeat = false;
   int windowW = 0, windowH = 0;  // logical px, 0 = default
   bool collapsed = false;
+  int spectrumH = -1;  // logical px; -1 = full height
+  bool visOpen = true;  // spectrum shown
   int infoMode = 0;
   bool timeRemaining = false;
   int currentIndex = -1;

@@ -19,19 +19,48 @@ using namespace wimanp;
 namespace {
 
 // Logical layout constants (1 logical px = scale_ render px). Derived from the mockup
-// at 2/3 scale; the full view is 360 logical px wide.
+// at 2/3 scale; the default view is 360 logical px wide.
+//
+// Rows, top to bottom, kRowGap apart: title bar; info field + time; seek bar; control row
+// (transport buttons, volume slider, shuffle/repeat/options); spectrum (when "vis" is on);
+// separator; button strip (save/load/clear, vis/list); separator and playlist (when "list"
+// is on).
 constexpr float kPad = 17, kColW = 110, kGap = 8;
 constexpr float kDefaultW = 360;                // default (and mockup) width
-constexpr float kMinW = kColW + 2 * kPad;       // control column plus equal margins
-constexpr float kMinLeftW = 60;                 // below this the info field / spectrum are hidden
 constexpr float kTitleH = 17;
-constexpr float kDividerY = 156;
-constexpr float kListTop = 182;
+constexpr float kRowGap = 6;                    // the one vertical margin between rows
+constexpr float kInfoY = kTitleH + kRowGap, kInfoH = 25;
+constexpr float kThumbH = 11, kTrackH = 6;      // sliders: the thumb is taller than its track
+constexpr float kSeekY = kInfoY + kInfoH + kRowGap + (kThumbH - kTrackH) / 2;
+constexpr float kBtnH = 24;                     // control row
+constexpr float kCtrlY = kSeekY + kTrackH + (kThumbH - kTrackH) / 2 + kRowGap;
+constexpr float kBtnW = 24, kBtnGap = 2;        // transport buttons
+constexpr float kBtn2W = 29;                    // shuffle / repeat / options
+constexpr float kVolMinW = 98;                  // volume slider: stretches, never narrower than this
+constexpr float kTransportW = 4 * kBtnW + 3 * kBtnGap;
+constexpr float kModeW = 3 * kBtn2W + 2 * kBtnGap;
+// The control row sets the minimum window width.
+constexpr float kMinW = 2 * kPad + kTransportW + kGap + kVolMinW + kGap + kModeW;
+constexpr float kCtrlBottom = kCtrlY + kBtnH;
+constexpr float kSpecTop = kCtrlBottom + kRowGap;  // spectrum, when shown
+constexpr float kSpecMaxH = 79;                 // full height
+constexpr float kSpecMinH = 25;                 // one row (the height of the info field)
+// Button strip: separator line 1, margin, buttons, margin, then either the window trim (2)
+// or, with the playlist open, a second separator line, a margin and the list.
+constexpr float kSmallBtnH = 14;
+constexpr float kStripH = 1 + kRowGap + kSmallBtnH + kRowGap + 2;
+constexpr float kListOff = 1 + kRowGap + kSmallBtnH + kRowGap + 1 + kRowGap;  // separator -> list top
 constexpr float kBottomPad = 17;
-constexpr float kCollapsedH = 187;
-constexpr float kMinExpandedH = 260;
+constexpr float kMinListH = 61;
+// Least height an open playlist adds to the window; dragged smaller, it closes.
+constexpr float kMinListExtra = kListOff + kMinListH + kBottomPad - kStripH;
 constexpr float kDefaultH = 620;
 constexpr float kRowH = 13;
+
+// Y of the separator above the button strip for a spectrum of the given height (0 = none).
+constexpr float dividerFor(float spec) { return (spec > 0 ? kSpecTop + spec : kCtrlBottom) + kRowGap; }
+// Window height with the playlist closed.
+constexpr float closedHFor(float spec) { return dividerFor(spec) + kStripH; }
 
 std::string join(std::initializer_list<std::string> parts) {
   std::string out;
@@ -53,11 +82,12 @@ App::~App() = default;
 
 int App::run(int argc, char** argv) {
   std::vector<std::string> files;
-  bool enqueue = false;
+  bool enqueue = false, unregisterShell = false;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto nextArg = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (a == "--enqueue") enqueue = true;
+    else if (a == "--unregister-shell") unregisterShell = true;
     else if (a == "--quit-after") autoQuitSeconds_ = std::atof(nextArg().c_str());
     else if (a == "--screenshot") screenshotPath_ = nextArg();
     else if (a == "--screenshot-at") screenshotAt_ = std::atof(nextArg().c_str());
@@ -68,6 +98,7 @@ int App::run(int argc, char** argv) {
     else if (a == "--show-menu") showMenuAtStart_ = true;
     else if (a == "--show-picker") pickerAtStart_ = std::atoi(nextArg().c_str());
     else if (a == "--width") widthAtStart_ = std::atoi(nextArg().c_str());
+    else if (a == "--press") pressAtStart_ = nextArg();
     else if (a == "--log") {
       std::string f = nextArg();
       if (!f.empty()) std::freopen(f.c_str(), "w", stderr);
@@ -85,6 +116,12 @@ int App::run(int argc, char** argv) {
   }
 
   platform_ = platform::createPlatform();
+  if (unregisterShell) {
+    // Used by the uninstaller: remove the Explorer integration and exit, without a window.
+    std::string msg;
+    platform_->unregisterShellIntegration(msg);
+    return 0;
+  }
   if (!platform_->acquireSingleInstance()) {
     platform::OpenRequest req;
     req.enqueue = enqueue;
@@ -159,14 +196,16 @@ bool App::init(const std::vector<std::string>& files, bool enqueue) {
   std::fprintf(stderr, "[app] config folder: %s\n", prefDir_.c_str());
   loadState();
   collapsed_ = settings_.collapsed;
-  expandedHLogical_ = settings_.windowH > 0 ? std::max<int>(settings_.windowH, (int)kMinExpandedH) : (int)kDefaultH;
+  specH_ = settings_.spectrumH <= 0 ? kSpecMaxH : std::clamp((float)settings_.spectrumH, kSpecMinH, kSpecMaxH);
+  visOpen_ = settings_.visOpen;
+  listExtra_ = std::max(kMinListExtra, (settings_.windowH > 0 ? settings_.windowH : kDefaultH) - closedHFor(specH_));
 
   float s0 = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
   if (s0 <= 0) s0 = 1;
   int wl = settings_.windowW > 0 ? std::max<int>(settings_.windowW, (int)kMinW) : (int)kDefaultW;
   if (widthAtStart_ > 0) wl = std::max<int>(widthAtStart_, (int)kMinW);
-  int hl = collapsed_ ? (int)kCollapsedH : expandedHLogical_;
-  window_ = SDL_CreateWindow("WimAnp", (int)(wl * s0), (int)(hl * s0),
+  int hl = (int)std::lround(closedHFor(visOpen_ ? specH_ : 0) + (collapsed_ ? 0 : listExtra_));
+  window_ = SDL_CreateWindow("WimAnp", (int)(wl * s0), (int)std::lround(hl * s0),
                              SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
   if (!window_) {
     std::fprintf(stderr, "[app] cannot create window: %s\n", SDL_GetError());
@@ -215,7 +254,7 @@ bool App::init(const std::vector<std::string>& files, bool enqueue) {
   meta_ = std::make_unique<MetadataLoader>();
 
   platform_->logDropDiagnostics("after audio init");
-  platform_->setGlobalHotkeys(true, settings_.globalHotkeys);
+  applyHotkeys();
 
   // Restore the last playlist.
   std::vector<Track> saved;
@@ -248,6 +287,7 @@ bool App::init(const std::vector<std::string>& files, bool enqueue) {
 
 void App::shutdown() {
   if (window_) {
+    if (overlay_ != Overlay::None) closeOverlay();
     if (optionsOpen_) closeOptions(false);
     saveState();
   }
@@ -277,8 +317,11 @@ void App::saveState() {
   int w = 0, h = 0;
   SDL_GetWindowSizeInPixels(window_, &w, &h);
   settings_.windowW = (int)std::lround(w / scale_);
-  if (!collapsed_) expandedHLogical_ = (int)std::lround(h / scale_);
-  settings_.windowH = expandedHLogical_;
+  settleVertical();
+  if (!collapsed_ && !panelAutoOpened_) listExtra_ = std::max(kMinListExtra, verticalFor(h / scale_).listSpan);
+  settings_.windowH = (int)std::lround(closedHFor(specH_) + listExtra_);  // as if both sections were open
+  settings_.spectrumH = (int)std::lround(specH_);
+  settings_.visOpen = visOpen_;
   settings_.collapsed = collapsed_;
   settings_.volume = player_ ? player_->volume() : settings_.volume;
   settings_.currentIndex = playlist_.currentIndex();
@@ -326,6 +369,8 @@ void App::tick() {
     dirty_ = true;
   }
 
+  settleVertical();
+
   PlayerEvent ev;
   while (player_->pollEvent(ev)) onPlayerEvent(ev);
   applyMetadata();
@@ -363,6 +408,11 @@ void App::tick() {
     }
   }
 
+  if (volumeShownUntil_ && now >= volumeShownUntil_) {
+    volumeShownUntil_ = 0;
+    dirty_ = true;
+  }
+
   if (!fontScanQueue_.empty()) {
     scanFontsStep();
     dirty_ = true;
@@ -377,13 +427,38 @@ void App::tick() {
     std::fprintf(stderr, "[status] t=%.1f state=%s pos=%.2f dur=%.2f track=%d/%zu info='%s'\n", t, st,
                  player_->position(), player_->duration(), playlist_.currentIndex(), playlist_.size(), info.c_str());
   }
+  if (!pressAtStart_.empty() && t >= 1.0) {  // one second after start
+    const std::string p = pressAtStart_;
+    pressAtStart_.clear();
+    if (p == "volume") drag_ = Drag::Volume;       // as if the slider were held
+    else if (p == "config") {  // unfold the hotkey rows
+      hotkeyConfigOpen_ = true;
+      fitPanelPending_ = panelAutoOpened_;
+    }
+    else if (p == "escape" || p == "delete") {
+      SDL_Event e{};
+      e.type = SDL_EVENT_KEY_DOWN;
+      e.key.key = p == "escape" ? SDLK_ESCAPE : SDLK_DELETE;
+      e.key.down = true;
+      SDL_PushEvent(&e);
+    } else activate(p == "vis" ? Hit::Vis : Hit::Collapse);
+    dirty_ = true;
+  }
   if (!screenshotPath_.empty() && t >= screenshotAt_) dirty_ = true;
   if (autoQuitSeconds_ > 0 && t >= autoQuitSeconds_) running_ = false;
 }
 
 void App::renderFrame() {
   computeLayout();
+  panelNeedListPx_ = panelContentPx_ = panelViewPx_ = 0;
   draw();
+  if (fitPanelPending_ && panelNeedListPx_ > 0) {
+    // First frame of a panel that opened the playlist section itself: size it to its content.
+    fitPanelPending_ = false;
+    fitPanelToContent();
+    computeLayout();
+    draw();
+  }
   double t = SDL_GetTicks() / 1000.0 - startTime_;
   if (!screenshotPath_.empty() && t >= std::max(0.0, screenshotAt_)) {
     if (SDL_Surface* s = SDL_RenderReadPixels(renderer_, nullptr)) {
@@ -417,42 +492,192 @@ void App::toPixels(float& x, float& y) const {
 }
 
 float App::minWidthPx() const { return kMinW * scale_; }
-float App::collapsedHeightPx() const { return std::round(kCollapsedH * scale_); }
+float App::windowLogicalH() const {
+  int h = 0;
+  SDL_GetWindowSizeInPixels(window_, nullptr, &h);
+  return h / scale_;
+}
+
+// Sets the window height without the size limits or the settle logic getting in the way.
+void App::setWindowLogicalH(float hl) {
+  float d = SDL_GetWindowPixelDensity(window_);
+  if (d <= 0) d = 1;
+  int w = 0, h = 0;
+  SDL_GetWindowSize(window_, &w, &h);
+  const bool was = resizingSelf_;
+  resizingSelf_ = true;
+  SDL_SetWindowMinimumSize(window_, 1, 1);
+  SDL_SetWindowMaximumSize(window_, 0, 0);
+  SDL_SetWindowSize(window_, w, (int)std::ceil(std::round(hl * scale_) / d));
+  resizingSelf_ = was;
+  limitsKey_ = -1;
+  applyWindowLimits();
+  dirty_ = true;
+}
 
 void App::applyWindowLimits() {
   if (!window_) return;
   float d = SDL_GetWindowPixelDensity(window_);
   if (d <= 0) d = 1;
-  int minW = (int)std::ceil(minWidthPx() / d);
-  if (collapsed_) {
-    int h = (int)std::ceil(collapsedHeightPx() / d);
-    SDL_SetWindowMaximumSize(window_, 0, h);
-    SDL_SetWindowMinimumSize(window_, minW, h);
-  } else {
+  auto px = [&](float logical) { return (int)std::ceil(std::round(logical * scale_) / d); };
+  const int minW = (int)std::ceil(minWidthPx() / d);
+  const float spec = visOpen_ ? specH_ : 0;
+  if (!collapsed_) {
+    // Playlist open: it takes the height. Dragged below its minimum it closes (and the
+    // spectrum then shrinks), so the window may go all the way down, except while a panel
+    // (Options, About, Track Info) is shown in its place.
     SDL_SetWindowMaximumSize(window_, 0, 0);
-    SDL_SetWindowMinimumSize(window_, minW, (int)std::ceil(kMinExpandedH * scale_ / d));
+    SDL_SetWindowMinimumSize(window_, minW, px(panelShowing() ? closedHFor(spec) + kMinListExtra : closedHFor(0)));
+  } else if (visOpen_) {
+    // Only the spectrum: from nothing (which closes it) to its full height.
+    SDL_SetWindowMaximumSize(window_, 0, px(closedHFor(kSpecMaxH)));
+    SDL_SetWindowMinimumSize(window_, minW, px(closedHFor(0)));
+  } else {
+    // Both closed: the height is fixed.
+    SDL_SetWindowMaximumSize(window_, 0, px(closedHFor(0)));
+    SDL_SetWindowMinimumSize(window_, minW, px(closedHFor(0)));
   }
+  limitsKey_ = (collapsed_ ? 1 : 0) | (visOpen_ ? 2 : 0) | (panelShowing() ? 4 : 0) | ((int)std::lround(specH_) << 3);
 }
 
+// How a window of the given height is divided. The playlist, when open, takes every change
+// in height; once it has nothing left to give, the spectrum shrinks. With the playlist
+// closed the height goes to the spectrum alone.
+App::Vertical App::verticalFor(float Hl) const {
+  Vertical v;
+  const float spec = visOpen_ ? specH_ : 0;
+  if (!collapsed_) {
+    const float span = Hl - closedHFor(spec);
+    if (span >= 0 || resizingSelf_) {
+      v.spec = spec;
+      v.listSpan = std::max(0.0f, span);
+    } else {
+      v.spec = spec > 0 ? std::max(0.0f, std::min(spec, Hl - closedHFor(0) - kRowGap)) : 0;
+    }
+  } else if (visOpen_) {
+    v.spec = resizingSelf_ ? spec : std::clamp(Hl - closedHFor(0) - kRowGap, 0.0f, kSpecMaxH);
+  }
+  return v;
+}
+
+// Once the mouse button is up after a resize: a playlist left smaller than its minimum
+// closes, a spectrum left smaller than one row closes, and the window takes the exact
+// height of what remains.
+void App::settleVertical() {
+  if (!window_ || resizingSelf_ || fitPanelPending_) return;
+  if (SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) return;
+  const float Hl = windowLogicalH();
+  const Vertical v = verticalFor(Hl);
+  bool changed = false;
+  if (!collapsed_ && !panelShowing() && v.listSpan < kMinListExtra - 0.75f) {
+    collapsed_ = true;
+    settings_.collapsed = true;
+    changed = true;
+  }
+  if (!collapsed_) {
+    if (!panelAutoOpened_) listExtra_ = std::max(kMinListExtra, v.listSpan);
+  } else if (visOpen_) {
+    if (v.spec < kSpecMinH - 0.75f) {
+      visOpen_ = false;
+      specH_ = kSpecMaxH;  // "vis" brings it back at full height
+      changed = true;
+    } else {
+      specH_ = std::clamp(std::round(v.spec), kSpecMinH, kSpecMaxH);
+    }
+  }
+  const float target = closedHFor(visOpen_ ? specH_ : 0) + (collapsed_ ? 0 : std::max(kMinListExtra, v.listSpan));
+  const int key = (collapsed_ ? 1 : 0) | (visOpen_ ? 2 : 0) | (panelShowing() ? 4 : 0) | ((int)std::lround(specH_) << 3);
+  if (changed || std::fabs(target - Hl) * scale_ > 1.5f)
+    setWindowLogicalH(target);
+  else if (key != limitsKey_)
+    applyWindowLimits();
+}
+
+// Opens or closes the playlist section ("list").
 void App::setCollapsed(bool c) {
   if (c == collapsed_) return;
-  float d = SDL_GetWindowPixelDensity(window_);
-  int w = 0, h = 0;
-  SDL_GetWindowSize(window_, &w, &h);
+  const float spec = visOpen_ ? specH_ : 0;
   if (c) {
-    int hp = 0;
-    SDL_GetWindowSizeInPixels(window_, nullptr, &hp);
-    expandedHLogical_ = (int)std::lround(hp / scale_);
+    if (!panelAutoOpened_) listExtra_ = std::max(kMinListExtra, verticalFor(windowLogicalH()).listSpan);
     collapsed_ = true;
-    applyWindowLimits();
-    SDL_SetWindowSize(window_, w, (int)std::ceil(collapsedHeightPx() / d));
+    setWindowLogicalH(closedHFor(spec));
   } else {
     collapsed_ = false;
-    applyWindowLimits();
-    SDL_SetWindowSize(window_, w, (int)std::lround(expandedHLogical_ * scale_ / d));
+    setWindowLogicalH(closedHFor(visOpen_ ? specH_ : 0) + listExtra_);
   }
   settings_.collapsed = collapsed_;
   dirty_ = true;
+}
+
+// Opens or closes the spectrum ("vis"); the playlist keeps its height.
+void App::setVisOpen(bool on) {
+  if (on == visOpen_) return;
+  const Vertical v = verticalFor(windowLogicalH());
+  visOpen_ = on;
+  setWindowLogicalH(closedHFor(on ? specH_ : 0) + (collapsed_ ? 0 : std::max(kMinListExtra, v.listSpan)));
+}
+
+// A panel was opened. If the playlist section is closed it opens for the panel, and is
+// then sized to the panel's content on its first frame.
+void App::panelOpened() {
+  if (collapsed_) {
+    panelAutoOpened_ = true;
+    setCollapsed(false);
+  }
+  fitPanelPending_ = panelAutoOpened_;
+  limitsKey_ = -1;
+  dirty_ = true;
+}
+
+// A panel was closed. When the last one goes, a section opened for it closes again.
+void App::panelClosed() {
+  if (panelShowing()) {
+    fitPanelPending_ = panelAutoOpened_;  // back to the panel underneath
+    return;
+  }
+  fitPanelPending_ = false;
+  if (panelAutoOpened_) {
+    setCollapsed(true);  // before clearing the flag: the panel's height is not the playlist's
+    panelAutoOpened_ = false;
+  }
+  if (panelShift_ != 0) {
+    // Put the window back where it was, unless it has been moved since.
+    int wx = 0, wy = 0;
+    SDL_GetWindowPosition(window_, &wx, &wy);
+    if (wy == panelHomeY_ - panelShift_) SDL_SetWindowPosition(window_, wx, panelHomeY_);
+    panelShift_ = 0;
+  }
+  limitsKey_ = -1;
+  dirty_ = true;
+}
+
+void App::fitPanelToContent() {
+  float d = SDL_GetWindowPixelDensity(window_);
+  if (d <= 0) d = 1;
+  float want = dividerFor(visOpen_ ? specH_ : 0) + kListOff + panelNeedListPx_ / scale_ + kBottomPad;
+  want = std::max(want, closedHFor(visOpen_ ? specH_ : 0) + kMinListExtra);
+  // If the screen has no room for it below the window, move the window up first (it goes
+  // back when the panel closes); what still does not fit scrolls.
+  SDL_Rect usable;
+  int wx = 0, wy = 0;
+  SDL_GetWindowPosition(window_, &wx, &wy);
+  if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window_), &usable)) {
+    const int need = (int)std::ceil(want * scale_ / d);
+    int room = usable.y + usable.h - wy;
+    if (need > room && wy > usable.y) {
+      const int shift = std::min(need - room, wy - usable.y);
+      if (panelShift_ == 0) panelHomeY_ = wy;
+      panelShift_ += shift;
+      wy -= shift;
+      room += shift;
+      SDL_SetWindowPosition(window_, wx, wy);
+    }
+    const float roomL = room * d / scale_;
+    if (roomL > closedHFor(visOpen_ ? specH_ : 0) + kMinListExtra) want = std::min(want, roomL);
+    std::fprintf(stderr, "[app] panel needs %.0f px of list; window height %.0f of %.0f available (logical)\n",
+                 panelNeedListPx_, want, roomL);
+  }
+  setWindowLogicalH(want);
 }
 
 SDL_HitTestResult SDLCALL App::hitTestCb(SDL_Window*, const SDL_Point* p, void* data) {
@@ -466,14 +691,15 @@ SDL_HitTestResult App::hitTestWindow(const SDL_Point* p) {
   SDL_GetWindowSizeInPixels(window_, &w, &h);
   float band = 4 * scale_, topBand = 3 * scale_;
   bool left = x < band, right = x >= w - band, top = y < topBand, bottom = y >= h - band;
-  if (collapsed_) top = bottom = false;
+  const bool vertical = !collapsed_ || visOpen_;  // nothing to resize vertically with both closed
+  if (!vertical) top = bottom = false;
   if (popup_.open) return SDL_HITTEST_NORMAL;
   if (top && left) return SDL_HITTEST_RESIZE_TOPLEFT;
   if (top && right) return SDL_HITTEST_RESIZE_TOPRIGHT;
   if (bottom && left) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
   if (bottom && right) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
   SDL_FPoint pt{x, y};
-  if (SDL_PointInRectFloat(&pt, &L_.grip)) return collapsed_ ? SDL_HITTEST_RESIZE_RIGHT : SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+  if (SDL_PointInRectFloat(&pt, &L_.grip)) return vertical ? SDL_HITTEST_RESIZE_BOTTOMRIGHT : SDL_HITTEST_RESIZE_RIGHT;
   if (left) return SDL_HITTEST_RESIZE_LEFT;
   if (right) return SDL_HITTEST_RESIZE_RIGHT;
   if (top) return SDL_HITTEST_RESIZE_TOP;
@@ -500,42 +726,55 @@ void App::computeLayout() {
     float x0 = std::round(x * s), y0 = std::round(y * s);
     return SDL_FRect{x0, y0, std::round((x + rw) * s) - x0, std::round((y + rh) * s) - y0};
   };
+  const float fullW = Wl - 2 * kPad;
   const float colX = Wl - kPad - kColW;
-  const float leftW = colX - kGap - kPad;
-  const bool showLeft = leftW >= kMinLeftW;  // hide info field and spectrum cleanly when narrow
   L_.titleBar = R(0, 0, Wl, kTitleH);
   L_.closeBtn = R(Wl - 13, 3, 10, 10);
   L_.minBtn = R(Wl - 30, 3, 10, 10);
-  L_.info = showLeft ? R(kPad, 22, leftW, 25) : SDL_FRect{0, 0, 0, 0};
-  L_.time = R(colX, 20, kColW, 29);
-  L_.spectrum = showLeft ? R(kPad, 53, leftW, 79) : SDL_FRect{0, 0, 0, 0};
-  L_.controls = R(colX, 53, kColW, 79);
-  L_.volume = R(colX + 6, 53 + 7, kColW - 12, 6);
-  const float bx = colX + 4, bw = 24, bg = 2, r1 = 53 + 19, bh = 24;
-  L_.prev = R(bx, r1, bw, bh);
-  L_.play = R(bx + (bw + bg), r1, bw, bh);
-  L_.stop = R(bx + 2 * (bw + bg), r1, bw, bh);
-  L_.next = R(bx + 3 * (bw + bg), r1, bw, bh);
-  const float r2 = 53 + 50, b2w = 29, b2g = (kColW - 8 - 3 * b2w) / 2;
-  L_.shuffle = R(bx, r2, b2w, bh);
-  L_.repeat = R(bx + b2w + b2g, r2, b2w, bh);
-  L_.options = R(bx + 2 * (b2w + b2g), r2, b2w, bh);
-  L_.seek = R(kPad, 138, Wl - 2 * kPad, 6);
-  L_.dividerY = std::round(kDividerY * s);
-  L_.collapseBtn = R(Wl - 30, kDividerY + 2.5f, 10, 10);
+  // Info field stretches, the time keeps its size at the right.
+  L_.info = R(kPad, kInfoY, colX - kGap - kPad, kInfoH);
+  L_.time = R(colX, kInfoY - 2, kColW, kInfoH + 4);
+  L_.seek = R(kPad, kSeekY, fullW, kTrackH);
+  // Control row: transport at the left, the mode buttons at the right, and the volume
+  // slider stretching between them.
+  L_.controls = R(kPad, kCtrlY, fullW, kBtnH);
+  const float step = kBtnW + kBtnGap;
+  L_.prev = R(kPad, kCtrlY, kBtnW, kBtnH);
+  L_.play = R(kPad + step, kCtrlY, kBtnW, kBtnH);
+  L_.stop = R(kPad + 2 * step, kCtrlY, kBtnW, kBtnH);
+  L_.next = R(kPad + 3 * step, kCtrlY, kBtnW, kBtnH);
+  const float mx = Wl - kPad - kModeW, step2 = kBtn2W + kBtnGap;
+  const float volX = kPad + kTransportW + kGap;
+  L_.volume = R(volX, kCtrlY + (kBtnH - kTrackH) / 2, std::max(kVolMinW, mx - kGap - volX), kTrackH);
+  L_.shuffle = R(mx, kCtrlY, kBtn2W, kBtnH);
+  L_.repeat = R(mx + step2, kCtrlY, kBtn2W, kBtnH);
+  L_.options = R(mx + 2 * step2, kCtrlY, kBtn2W, kBtnH);
+  // Spectrum, separator and strip. With the playlist closed the strip hugs the bottom edge.
+  const Vertical v = verticalFor(Hl);
+  const float spec = v.spec;
+  const float divY = collapsed_ && !resizingSelf_ ? Hl - kStripH : dividerFor(spec);
+  L_.spectrum = spec >= 4 ? R(kPad, kSpecTop, fullW, spec) : SDL_FRect{0, 0, 0, 0};
+  L_.dividerY = std::round(divY * s);
+  const float btnY = divY + 1 + kRowGap, listTop = divY + kListOff;
+  L_.divider2Y = std::round((listTop - kRowGap - 1) * s);
+  // "vis" and "list": equal widths, narrower than the buttons at the left.
+  const float tw = std::max(gfx_.textWidth(Font::Small, "vis"), gfx_.textWidth(Font::Small, "list")) / s + 8;
+  L_.collapseBtn = R(Wl - kPad - tw, btnY, tw, kSmallBtnH);
+  L_.visBtn = R(Wl - kPad - 2 * tw - 3, btnY, tw, kSmallBtnH);
   auto bwFor = [&](const std::string& t) { return std::max(30.0f, gfx_.textWidth(Font::Small, t) / s + 10); };
   const char* l1 = overlay_ != Overlay::None ? "close" : "save";
   const char* l2 = optionsOpen_ ? "reset" : "load";
   const char* l3 = optionsOpen_ ? "close" : "clear";
   float w1 = bwFor(l1), w2 = bwFor(l2), w3 = bwFor(l3);
-  L_.btn1 = R(kPad, 168, w1, 12);
-  L_.btn2 = R(kPad + w1 + 3, 168, w2, 12);
-  L_.btn3 = R(kPad + w1 + w2 + 6, 168, w3, 12);
-  float listH = std::max(0.0f, Hl - kListTop - kBottomPad);
-  L_.list = R(kPad, kListTop, Wl - 2 * kPad, listH);
-  L_.listInner = R(kPad + 1, kListTop + 6, Wl - 2 * kPad - 16, std::max(0.0f, listH - 12));
-  L_.scrollTrack = R(Wl - kPad - 10, kListTop + 6, 3, std::max(0.0f, listH - 12));
-  L_.grip = R(Wl - 11, Hl - 11, 10, 10);
+  L_.btn1 = R(kPad, btnY, w1, kSmallBtnH);
+  L_.btn2 = R(kPad + w1 + 3, btnY, w2, kSmallBtnH);
+  L_.btn3 = R(kPad + w1 + w2 + 6, btnY, w3, kSmallBtnH);
+  float listH = collapsed_ ? 0 : std::max(0.0f, Hl - listTop - kBottomPad);
+  if (listH < 24) listH = 0;  // being dragged shut
+  L_.list = R(kPad, listTop, fullW, listH);
+  L_.listInner = R(kPad + 1, listTop + 6, fullW - 16, std::max(0.0f, listH - 12));
+  L_.scrollTrack = R(Wl - kPad - 10, listTop + 6, 3, std::max(0.0f, listH - 12));
+  L_.grip = R(Wl - 10, Hl - 10, 9, 9);
   L_.rowH = std::round(kRowH * s);
 }
 
@@ -827,12 +1066,13 @@ void App::draw() {
   else if (seekable)
     frac = (float)std::clamp(player_->position() / dur, 0.0, 1.0);
   drawSlider(L_.seek, frac, seekable);
+  drawVolumeValue();
 
-  // Divider between the player and the playlist section
-  gfx_.fill({gfx_.line(), L_.dividerY, L_.W - 2 * gfx_.line(), gfx_.line()}, c2);
-  gfx_.fill(L_.collapseBtn, c2);
-  gfx_.icon(collapsed_ ? Icon::Expand : Icon::Collapse,
-            {L_.collapseBtn.x + 1, L_.collapseBtn.y + 1, L_.collapseBtn.w - 2, L_.collapseBtn.h - 2}, c1);
+  // Separator above the button strip, and below it when the playlist section is open.
+  const Color c3 = colorFromHex(settings_.colors[2]);
+  gfx_.fill({2 * gfx_.line(), L_.dividerY, L_.W - 4 * gfx_.line(), gfx_.line()}, c3);
+  if (!collapsed_ && L_.list.h > 0)
+    gfx_.fill({2 * gfx_.line(), L_.divider2Y, L_.W - 4 * gfx_.line(), gfx_.line()}, c3);
 
   if (overlay_ != Overlay::None) {
     drawSmallButton(Hit::Btn1, L_.btn1, "close");
@@ -845,6 +1085,8 @@ void App::draw() {
     drawSmallButton(Hit::Btn2, L_.btn2, "load");
     drawSmallButton(Hit::Btn3, L_.btn3, "clear");
   }
+  drawSmallButton(Hit::Vis, L_.visBtn, "vis", visOpen_);
+  drawSmallButton(Hit::Collapse, L_.collapseBtn, "list", !collapsed_);
   if (!collapsed_ && L_.list.h > 0) {
     if (overlay_ == Overlay::About)
       drawAbout();
@@ -952,7 +1194,7 @@ void App::drawSpectrum() {
     gfx_.addGradientBar(x, bottom - h, barW, bottom, c2, c1);
   }
   gfx_.flushBars();
-  gfx_.outline(L_.spectrum, c2);
+  gfx_.outline(L_.spectrum, mix(c3, c1, 0.35f));  // the quiet border the buttons use
 }
 
 void App::drawSlider(const SDL_FRect& track, float frac, bool enabled) {
@@ -973,12 +1215,36 @@ void App::drawSlider(const SDL_FRect& track, float frac, bool enabled) {
   gfx_.fill({x + (tw - lw) / 2, thumb.y + ow, lw, thumb.h - 2 * ow}, enabled ? c2 : mix(c2, c1, 0.5f));
 }
 
+// "0%" to "100%" in a small label above the volume thumb, while it is being dragged and
+// for a moment after a mouse-wheel change.
+void App::drawVolumeValue() {
+  if (drag_ != Drag::Volume && !volumeShownUntil_) return;
+  const Color c1 = colorFromHex(settings_.colors[0]);
+  const Color c3 = colorFromHex(settings_.colors[2]);
+  const Color c4 = colorFromHex(settings_.colors[3]);
+  const float vol = std::clamp(settings_.volume, 0.0f, 1.0f);
+  const std::string s = std::to_string((int)std::lround(vol * 100)) + "%";
+  const float tw = thumbWidthPx(), th = std::round(gfx_.px(kThumbH));
+  const float thumbX = std::round(L_.volume.x + (L_.volume.w - tw) * vol);
+  const float thumbTop = std::round(L_.volume.y + L_.volume.h / 2 - th / 2);
+  const float digitTop = gfx_.digitTop(Font::Small), digitH = gfx_.fontAscent(Font::Small) - digitTop;
+  const float padX = gfx_.px(3), padY = gfx_.px(2);
+  const float w = std::round(gfx_.textWidth(Font::Small, s) + 2 * padX), h = std::round(digitH + 2 * padY);
+  float x = std::round(thumbX + tw / 2 - w / 2);
+  x = std::clamp(x, L_.controls.x, L_.controls.x + L_.controls.w - w);
+  const SDL_FRect box{x, thumbTop - gfx_.px(2) - h, w, h};
+  gfx_.fill(box, mix(c1, Color{0, 0, 0, 255}, 0.6f));
+  gfx_.outline(box, c3);
+  gfx_.text(Font::Small, s, std::round(box.x + padX), std::round(box.y + padY - digitTop), c4);
+}
+
 void App::drawButton(Hit id, const SDL_FRect& r, Icon icon, bool activated) {
   const Color c1 = colorFromHex(settings_.colors[0]);
   const Color c2 = colorFromHex(settings_.colors[1]);
   const Color c3 = colorFromHex(settings_.colors[2]);
   const Color c4 = colorFromHex(settings_.colors[3]);
   gfx_.fill(r, mix(c1, Color{0, 0, 0, 255}, 0.6f));
+  gfx_.outline(r, c3);  // the buttons stand directly on the window background
   bool down = pressed_ == id && pressedInside_;
   Color ic = down ? c3 : activated ? c2 : c4;
   float side = std::round(std::min(r.w, r.h) * 0.66f);
@@ -987,10 +1253,6 @@ void App::drawButton(Hit id, const SDL_FRect& r, Icon icon, bool activated) {
 }
 
 void App::drawControls() {
-  const Color c2 = colorFromHex(settings_.colors[1]);
-  const Color c3 = colorFromHex(settings_.colors[2]);
-  gfx_.fill(L_.controls, c3);
-  gfx_.outline(L_.controls, c2);
   float vol = drag_ == Drag::Volume ? settings_.volume : player_->volume();
   drawSlider(L_.volume, vol, true);
   bool playing = player_->active() && !player_->paused();
@@ -1003,13 +1265,17 @@ void App::drawControls() {
   drawButton(Hit::Options, L_.options, Icon::Gear, optionsOpen_);
 }
 
-void App::drawSmallButton(Hit id, const SDL_FRect& r, const std::string& label) {
+void App::drawSmallButton(Hit id, const SDL_FRect& r, const std::string& label, bool activated) {
+  // Same look and states as the control buttons: dark face, quiet border, grey / navy
+  // (pressed) / accent (activated) lettering.
   const Color c1 = colorFromHex(settings_.colors[0]);
   const Color c2 = colorFromHex(settings_.colors[1]);
   const Color c3 = colorFromHex(settings_.colors[2]);
+  const Color c4 = colorFromHex(settings_.colors[3]);
   bool down = pressed_ == id && pressedInside_;
-  gfx_.fill(r, c2);
-  gfx_.textIn(Font::Small, label, {r.x, r.y - gfx_.px(0.5f), r.w, r.h}, down ? c3 : c1, 1);
+  gfx_.fill(r, mix(c1, Color{0, 0, 0, 255}, 0.6f));
+  gfx_.outline(r, c3);
+  gfx_.textIn(Font::Small, label, {r.x, r.y - gfx_.px(0.5f), r.w, r.h}, down ? c3 : activated ? c2 : c4, 1);
 }
 
 float App::listContentHeight() const { return playlist_.size() * L_.rowH; }
@@ -1019,9 +1285,8 @@ void App::drawPlaylist() {
   const Color c2 = colorFromHex(settings_.colors[1]);
   const Color c3 = colorFromHex(settings_.colors[2]);
   const Color c4 = colorFromHex(settings_.colors[3]);
-  const Color dark = mix(c1, Color{0, 0, 0, 255}, 0.6f);
   gfx_.fill(L_.list, c3);
-  gfx_.outline(L_.list, c2);
+  gfx_.outline(L_.list, mix(c3, c1, 0.35f));
   clampScroll();
 
   const SDL_FRect& in = L_.listInner;
@@ -1061,29 +1326,29 @@ void App::drawPlaylist() {
   }
   gfx_.setClip(nullptr);
 
-  // Scrollbar
+  drawScrollbar(listContentHeight(), in.h, listScroll_);
+}
+
+// The scrollbar of the playlist section: its dark track is always there; when the content
+// is taller than the view, a thin accent line in the track shows the position.
+void App::drawScrollbar(float content, float view, float scroll) {
+  const Color c1 = colorFromHex(settings_.colors[0]);
+  const Color c2 = colorFromHex(settings_.colors[1]);
   const SDL_FRect& tr = L_.scrollTrack;
-  gfx_.fill(tr, dark);
-  float content = listContentHeight();
-  float thumbH = content > in.h ? std::max(gfx_.px(20), tr.h * in.h / content) : tr.h;
-  float maxScroll = std::max(1.0f, content - in.h);
-  float thumbY = tr.y + (tr.h - thumbH) * (content > in.h ? listScroll_ / maxScroll : 0);
-  float tw = std::round(gfx_.px(7));
-  SDL_FRect thumb{std::round(tr.x + tr.w / 2 - tw / 2), std::round(thumbY), tw, std::round(thumbH)};
-  gfx_.fill(thumb, dark);
-  gfx_.outline(thumb, c2);
+  gfx_.fill(tr, mix(c1, Color{0, 0, 0, 255}, 0.6f));
+  if (content <= view || view <= 0) return;
+  const float thumbH = std::max(gfx_.px(20), tr.h * view / content);
+  const float thumbY = tr.y + (tr.h - thumbH) * std::clamp(scroll / (content - view), 0.0f, 1.0f);
+  const float lw = gfx_.line();
+  gfx_.fill({std::round(tr.x + (tr.w - lw) / 2), std::round(thumbY), lw, std::round(thumbH)}, c2);
 }
 
 void App::drawGrip() {
+  // A small solid corner, tucked inside the window trim.
   const Color c2 = colorFromHex(settings_.colors[1]);
-  float x1 = L_.W - 2 * gfx_.line() - 1, y1 = L_.H - 2 * gfx_.line() - 1;  // inside the inset trim
-  SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_NONE);
-  SDL_SetRenderDrawColor(renderer_, c2.r, c2.g, c2.b, 255);
-  float lw = gfx_.line();
-  for (int k = 1; k <= 3; ++k) {
-    float d = std::round(gfx_.px(3.0f * k));
-    for (float o = 0; o < lw; o += 1) SDL_RenderLine(renderer_, x1 - d + o, y1, x1, y1 - d + o);
-  }
+  const float x1 = L_.W - 2 * gfx_.line(), y1 = L_.H - 2 * gfx_.line();
+  const int n = (int)std::round(gfx_.px(6));
+  for (int k = 0; k < n; ++k) gfx_.fill({x1 - (n - k), y1 - k - 1, (float)(n - k), 1}, c2);
 }
 
 }  // namespace ui

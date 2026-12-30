@@ -58,6 +58,31 @@ std::string hex6(uint32_t c) {
 }
 SDL_FRect inflate4(const SDL_FRect& r, float d) { return {r.x - d, r.y - d, r.w + 2 * d, r.h + 2 * d}; }
 
+// Canonical hotkey key name (core/hotkey.h) for a key press; empty if the key cannot be used.
+std::string hotkeyKeyName(SDL_Keycode k) {
+  if (k >= SDLK_A && k <= SDLK_Z) return std::string(1, (char)('A' + (k - SDLK_A)));
+  if (k >= SDLK_0 && k <= SDLK_9) return std::string(1, (char)('0' + (k - SDLK_0)));
+  if (k >= SDLK_F1 && k <= SDLK_F12) return "F" + std::to_string((int)(k - SDLK_F1) + 1);
+  switch (k) {
+    case SDLK_SPACE: return "Space";
+    case SDLK_LEFT: return "Left";
+    case SDLK_RIGHT: return "Right";
+    case SDLK_UP: return "Up";
+    case SDLK_DOWN: return "Down";
+    case SDLK_HOME: return "Home";
+    case SDLK_END: return "End";
+    case SDLK_PAGEUP: return "PageUp";
+    case SDLK_PAGEDOWN: return "PageDown";
+    case SDLK_INSERT: return "Insert";
+    case SDLK_DELETE: return "Delete";
+    default: return "";
+  }
+}
+bool isModifierKey(SDL_Keycode k) {
+  return k == SDLK_LCTRL || k == SDLK_RCTRL || k == SDLK_LALT || k == SDLK_RALT || k == SDLK_LSHIFT ||
+         k == SDLK_RSHIFT || k == SDLK_LGUI || k == SDLK_RGUI;
+}
+
 }  // namespace
 
 void App::buildOptions() {
@@ -150,9 +175,24 @@ void App::buildOptions() {
     it.get = [this] { return settings_.globalHotkeys; };
     it.set = [this](bool v) {
       settings_.globalHotkeys = v;
-      platform_->setGlobalHotkeys(true, v);
+      applyHotkeys();
     };
+    // "config" unfolds the four combinations below.
+    it.buttons.push_back({"config", [this] {
+                            if (hotkeyCapture_ >= 0) endHotkeyCapture();
+                            hotkeyConfigOpen_ = !hotkeyConfigOpen_;
+                            fitPanelPending_ = panelAutoOpened_;
+                          }});
     system.items.push_back(it);
+  }
+  {
+    const char* names[kHotkeyCount] = {"play", "pause", "next", "previous"};
+    for (int h = 0; h < kHotkeyCount; ++h) {
+      OptionItem it{OptionItem::Hotkey, std::string("   ") + names[h]};
+      it.hotkeyIndex = h;
+      it.visible = [this] { return hotkeyConfigOpen_; };
+      system.items.push_back(it);
+    }
   }
   {
     OptionItem it{OptionItem::Buttons, "shell integration"};
@@ -167,12 +207,6 @@ void App::buildOptions() {
                             shellStatus_ = msg;
                           }});
     it.status = [this] { return shellStatus_; };
-    system.items.push_back(it);
-  }
-  if (platform_->shellIntegrationSupported()) {
-    // One-line hint: Windows keeps the user's own default choices, so they confirm there.
-    OptionItem it{OptionItem::Buttons, ""};
-    it.status = [] { return std::string("then choose WimAnp in Windows Default apps"); };
     system.items.push_back(it);
   }
   {
@@ -210,16 +244,16 @@ void App::scanFontsStep() {
 }
 
 void App::openOptions() {
-  if (optionsOpen_) return;
+  if (optionsOpen_) {
+    fitPanelPending_ = panelAutoOpened_;  // back from a panel shown over it
+    return;
+  }
   overlay_ = Overlay::None;
   pickerColor_ = -1;
   savedOptions_ = settings_;
   optionsOpen_ = true;
   optionsScroll_ = 0;
-  if (collapsed_) {
-    optionsExpandedFromCollapsed_ = true;
-    setCollapsed(false);
-  }
+  panelOpened();
   deviceCache_ = player_->devices();
   if (platform_->shellIntegrationSupported())
     shellStatus_ = platform_->shellIntegrationRegistered() ? "registered" : "not registered";
@@ -247,11 +281,14 @@ void App::applyOptions(const Settings& before) {
   }
   if (before.outputDevice != settings_.outputDevice) player_->setDevice(settings_.outputDevice);
   if (before.replayGain != settings_.replayGain) player_->setReplayGainMode(settings_.replayGain);
-  if (before.globalHotkeys != settings_.globalHotkeys) platform_->setGlobalHotkeys(true, settings_.globalHotkeys);
+  bool keys = before.globalHotkeys != settings_.globalHotkeys;
+  for (int h = 0; h < kHotkeyCount; ++h) keys = keys || before.hotkeys[h] != settings_.hotkeys[h];
+  if (keys) applyHotkeys();
 }
 
 void App::closeOptions(bool keepChanges) {
   commitColorEdit(keepChanges);
+  if (hotkeyCapture_ >= 0) endHotkeyCapture();
   if (!keepChanges) {
     Settings before = settings_;
     for (int i = 0; i < 4; ++i) settings_.colors[i] = savedOptions_.colors[i];
@@ -261,21 +298,20 @@ void App::closeOptions(bool keepChanges) {
     settings_.replayGain = savedOptions_.replayGain;
     settings_.minimizeToTray = savedOptions_.minimizeToTray;
     settings_.globalHotkeys = savedOptions_.globalHotkeys;
+    for (int h = 0; h < kHotkeyCount; ++h) settings_.hotkeys[h] = savedOptions_.hotkeys[h];
     applyOptions(before);
   }
   optionsOpen_ = false;
   pickerColor_ = -1;
   if (drag_ == Drag::PickerSV || drag_ == Drag::PickerHue) drag_ = Drag::None;
   popup_.open = false;
-  if (optionsExpandedFromCollapsed_) {
-    optionsExpandedFromCollapsed_ = false;
-    setCollapsed(true);
-  }
+  panelClosed();
 }
 
 void App::resetOptions() {
   // Every option back to its default, previewed live; persisted only by "save".
   commitColorEdit(false);
+  if (hotkeyCapture_ >= 0) endHotkeyCapture();
   Settings defaults;
   Settings before = settings_;
   for (int i = 0; i < 4; ++i) settings_.colors[i] = defaults.colors[i];
@@ -285,6 +321,7 @@ void App::resetOptions() {
   settings_.replayGain = defaults.replayGain;
   settings_.minimizeToTray = defaults.minimizeToTray;
   settings_.globalHotkeys = defaults.globalHotkeys;
+  for (int h = 0; h < kHotkeyCount; ++h) settings_.hotkeys[h] = defaults.hotkeys[h];
   applyOptions(before);
   syncPickerFromColor();
   dirty_ = true;
@@ -308,8 +345,33 @@ void App::setColorFromPicker() {
   dirty_ = true;
 }
 
+// Hands the configured combinations to the platform and (re)registers them.
+void App::applyHotkeys() {
+  platform_->setHotkeyBindings(settings_.hotkeys);
+  platform_->setGlobalHotkeys(true, settings_.globalHotkeys);
+}
+
+// Recording a combination: our own hotkeys are released meanwhile, or pressing one of
+// them would trigger it instead of reaching the window.
+void App::beginHotkeyCapture(int action) {
+  commitColorEdit(true);
+  hotkeyCapture_ = action;
+  hotkeyHint_ = "press a combination";
+  platform_->setGlobalHotkeys(true, false);
+  dirty_ = true;
+}
+
+void App::endHotkeyCapture() {
+  if (hotkeyCapture_ < 0) return;
+  hotkeyCapture_ = -1;
+  hotkeyHint_.clear();
+  applyHotkeys();
+  dirty_ = true;
+}
+
 void App::saveOptions() {
   commitColorEdit(true);
+  if (hotkeyCapture_ >= 0) endHotkeyCapture();
   savedOptions_ = settings_;
   saveState();
   std::fprintf(stderr, "[app] options saved\n");
@@ -322,22 +384,28 @@ void App::drawOptions() {
   const Color c4 = colorFromHex(settings_.colors[3]);
   const Color dark = mix(c1, Color{0, 0, 0, 255}, 0.6f);
   gfx_.fill(L_.list, c3);
-  gfx_.outline(L_.list, c2);
+  gfx_.outline(L_.list, mix(c3, c1, 0.35f));
   SDL_FRect in{L_.list.x + gfx_.line(), L_.list.y + gfx_.line(), L_.list.w - 2 * gfx_.line(), L_.list.h - 2 * gfx_.line()};
   optHits_.clear();
 
   float contentH = gfx_.px(6);
   for (auto& s : optionSections_) {
-    contentH += gfx_.px(kHeaderH) + s.items.size() * gfx_.px(kItemH) + gfx_.px(4);
-    for (auto& it : s.items)
+    contentH += gfx_.px(kHeaderH) + gfx_.px(4);
+    for (auto& it : s.items) {
+      if (it.visible && !it.visible()) continue;
+      contentH += gfx_.px(kItemH);
       if (it.kind == OptionItem::Color && it.colorIndex == pickerColor_) contentH += gfx_.px(kPickerH);
+    }
   }
   optionsScroll_ = std::clamp(optionsScroll_, 0.0f, std::max(0.0f, contentH - in.h));
+  panelNeedListPx_ = contentH + (L_.list.h - in.h);
+  panelContentPx_ = contentH;
+  panelViewPx_ = in.h;
 
   gfx_.setClip(&in);
   float y = in.y + gfx_.px(6) - optionsScroll_;
   float cx = in.x + gfx_.px(kControlX);
-  float right = in.x + in.w - gfx_.px(10);
+  float right = in.x + in.w - gfx_.px(16);  // clear of the scrollbar
   float boxH = std::round(gfx_.px(13));
   for (int si = 0; si < (int)optionSections_.size(); ++si) {
     auto& sec = optionSections_[si];
@@ -349,6 +417,7 @@ void App::drawOptions() {
     y += gfx_.px(kHeaderH);
     for (int ii = 0; ii < (int)sec.items.size(); ++ii) {
       auto& it = sec.items[ii];
+      if (it.visible && !it.visible()) continue;
       SDL_FRect row{in.x, y, in.w, gfx_.px(kItemH)};
       gfx_.textIn(Font::Body, it.label, {in.x + gfx_.px(kLabelX), row.y, cx - in.x, row.h}, c4);
       float by = std::round(row.y + (row.h - boxH) / 2);
@@ -415,10 +484,12 @@ void App::drawOptions() {
           gfx_.fill(box, dark);
           SDL_FRect textClip{box.x, box.y, box.w - boxH, box.h};
           SDL_FRect clipI;
-          SDL_GetRectIntersectionFloat(&textClip, &in, &clipI);
-          gfx_.setClip(&clipI);
-          gfx_.textIn(Font::Body, it.currentText(), box, c4, 0, gfx_.px(4));
-          gfx_.setClip(&in);
+          // Scrolled out of the panel there is no intersection, and nothing to draw.
+          if (SDL_GetRectIntersectionFloat(&textClip, &in, &clipI)) {
+            gfx_.setClip(&clipI);
+            gfx_.textIn(Font::Body, it.currentText(), box, c4, 0, gfx_.px(4));
+            gfx_.setClip(&in);
+          }
           gfx_.icon(Icon::ChevronDown, {box.x + box.w - boxH, box.y, boxH, boxH}, c2);
           optHits_.push_back({box, si, ii, 0});
           break;
@@ -434,6 +505,36 @@ void App::drawOptions() {
           }
           SDL_FRect hit{box.x - gfx_.px(3), row.y, gfx_.px(17), row.h};
           optHits_.push_back({hit, si, ii, 0});
+          // Optional buttons beside the checkbox (parts 1..n).
+          float x = box.x + box.w + gfx_.px(8);
+          float bh = std::round(gfx_.px(12));
+          for (int bi = 0; bi < (int)it.buttons.size(); ++bi) {
+            float bw = std::round(gfx_.textWidth(Font::Small, it.buttons[bi].first) + gfx_.px(10));
+            SDL_FRect b{x, std::round(row.y + (row.h - bh) / 2), bw, bh};
+            gfx_.fill(b, c2);
+            gfx_.textIn(Font::Small, it.buttons[bi].first, {b.x, b.y - gfx_.px(0.5f), b.w, b.h}, c1, 1);
+            optHits_.push_back({b, si, ii, bi + 1});
+            x += bw + gfx_.px(3);
+          }
+          break;
+        }
+        case OptionItem::Hotkey: {
+          // The combination in a field; click it, then press the new combination.
+          const bool capturing = hotkeyCapture_ == it.hotkeyIndex;
+          SDL_FRect box{cx, by, std::round(std::min(right - cx, gfx_.px(110))), boxH};
+          gfx_.fill(box, dark);
+          if (capturing) gfx_.outline(box, c2);
+          SDL_FRect clipI;
+          if (SDL_GetRectIntersectionFloat(&box, &in, &clipI)) {
+            gfx_.setClip(&clipI);
+            gfx_.textIn(Font::Body, capturing ? hotkeyHint_ : hotkeyToString(settings_.hotkeys[it.hotkeyIndex]), box,
+                        capturing ? c2 : c4, 0, gfx_.px(4));
+            gfx_.setClip(&in);
+          }
+          if (!capturing && hotkeyCapture_ < 0 && settings_.globalHotkeys && !platform_->hotkeyActive(it.hotkeyIndex))
+            gfx_.textIn(Font::Body, "in use", {box.x + box.w + gfx_.px(6), row.y, right - box.x - box.w, row.h},
+                        mix(c4, c3, 0.4f));
+          optHits_.push_back({box, si, ii, 0});
           break;
         }
         case OptionItem::Buttons: {
@@ -456,6 +557,7 @@ void App::drawOptions() {
     y += gfx_.px(4);
   }
   gfx_.setClip(nullptr);
+  drawPanelScrollbar(optionsScroll_);
 }
 
 bool App::optionsMouseDown(float x, float y) {
@@ -464,6 +566,7 @@ bool App::optionsMouseDown(float x, float y) {
     if (y < L_.list.y || y >= L_.list.y + L_.list.h) continue;
     auto& it = optionSections_[h.section].items[h.item];
     if (it.kind != OptionItem::Color && editColor_ >= 0) commitColorEdit(true);
+    if (hotkeyCapture_ >= 0 && !(it.kind == OptionItem::Hotkey && it.hotkeyIndex == hotkeyCapture_)) endHotkeyCapture();
     switch (it.kind) {
       case OptionItem::Color:
         if (h.part == 0) {
@@ -471,6 +574,7 @@ bool App::optionsMouseDown(float x, float y) {
           if (editColor_ >= 0) commitColorEdit(true);
           if (pickerColor_ == it.colorIndex) pickerColor_ = -1;
           else openPicker(it.colorIndex);
+          fitPanelPending_ = panelAutoOpened_;
         } else if (h.part == 2) {
           drag_ = Drag::PickerSV;
           onMouseMove(x, y);
@@ -497,7 +601,13 @@ bool App::optionsMouseDown(float x, float y) {
                   h.rect.w);
         break;
       }
-      case OptionItem::Toggle: it.set(!it.get()); break;
+      case OptionItem::Toggle:
+        if (h.part == 0) it.set(!it.get());
+        else if (h.part - 1 < (int)it.buttons.size()) it.buttons[h.part - 1].second();
+        break;
+      case OptionItem::Hotkey:
+        if (hotkeyCapture_ != it.hotkeyIndex) beginHotkeyCapture(it.hotkeyIndex);
+        break;
       case OptionItem::Buttons:
         if (h.part >= 0 && h.part < (int)it.buttons.size()) it.buttons[h.part].second();
         break;
@@ -505,6 +615,7 @@ bool App::optionsMouseDown(float x, float y) {
     return true;
   }
   if (editColor_ >= 0) commitColorEdit(true);
+  if (hotkeyCapture_ >= 0) endHotkeyCapture();
   return false;
 }
 
@@ -534,6 +645,37 @@ void App::optionsTextInput(const char* text) {
 }
 
 bool App::optionsKey(const SDL_KeyboardEvent& k) {
+  if (hotkeyCapture_ >= 0) {
+    // Recording a hotkey: Escape alone cancels; anything else must be Ctrl, Alt or Win
+    // (Shift may join them) plus one ordinary key, and not already used by another action.
+    int mods = 0;
+    if (k.mod & SDL_KMOD_CTRL) mods |= kHotkeyCtrl;
+    if (k.mod & SDL_KMOD_ALT) mods |= kHotkeyAlt;
+    if (k.mod & SDL_KMOD_SHIFT) mods |= kHotkeyShift;
+    if (k.mod & SDL_KMOD_GUI) mods |= kHotkeyWin;
+    if (k.key == SDLK_ESCAPE && mods == 0) {
+      endHotkeyCapture();
+      return true;
+    }
+    if (isModifierKey(k.key)) return true;  // waiting for the key itself
+    Hotkey h{mods, hotkeyKeyName(k.key)};
+    if (h.key.empty()) {
+      hotkeyHint_ = "key not usable";
+    } else if (!hotkeyValid(h)) {
+      hotkeyHint_ = "add Ctrl, Alt or Win";
+    } else {
+      bool taken = false;
+      for (int i = 0; i < kHotkeyCount; ++i) taken = taken || (i != hotkeyCapture_ && settings_.hotkeys[i] == h);
+      if (taken) {
+        hotkeyHint_ = "already used";
+      } else {
+        settings_.hotkeys[hotkeyCapture_] = h;
+        endHotkeyCapture();
+      }
+    }
+    dirty_ = true;
+    return true;
+  }
   if (editColor_ < 0) return false;
   switch (k.key) {
     case SDLK_BACKSPACE:

@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "core/hotkey.h"
+
 struct SDL_Window;
 
 namespace platform {
@@ -40,8 +42,13 @@ class Platform {
   virtual void setTrayTooltip(const std::string& tooltip) {}
 
   // Global hotkeys. Media keys are always registered; `extraHotkeys` toggles the
-  // Ctrl+Alt set (Q previous, W play, E pause, R next). Failures are logged, never fatal.
+  // configurable set (play, pause, next, previous; kHotkeyCount entries, given with
+  // setHotkeyBindings before this call). Failures are logged, never fatal.
+  virtual void setHotkeyBindings(const wimanp::Hotkey* bindings) {}
   virtual void setGlobalHotkeys(bool mediaKeys, bool extraHotkeys) = 0;
+  // Whether the configurable hotkey for this action is currently registered (false when
+  // another program holds the combination).
+  virtual bool hotkeyActive(int action) const { return false; }
 
   // Commands and open requests collected since the last call.
   virtual std::vector<Command> takeCommands() = 0;

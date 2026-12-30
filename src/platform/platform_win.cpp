@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 #include "core/util.h"
 #include "platform/platform.h"
@@ -50,19 +51,32 @@ struct HotkeyDef {
   UINT vk;
   Command cmd;
   bool media;
-  const char* name;
+  std::string name;
 };
 
-const HotkeyDef kHotkeys[] = {
+// The hardware media keys; the configurable hotkeys follow them with ids kFirstCustomId + action.
+const HotkeyDef kMediaKeys[] = {
     {1, 0, VK_MEDIA_PLAY_PAUSE, Command::PlayPause, true, "Media Play/Pause"},
     {2, 0, VK_MEDIA_STOP, Command::Stop, true, "Media Stop"},
     {3, 0, VK_MEDIA_NEXT_TRACK, Command::Next, true, "Media Next"},
     {4, 0, VK_MEDIA_PREV_TRACK, Command::Previous, true, "Media Previous"},
-    {10, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'Q', Command::Previous, false, "Ctrl+Alt+Q"},
-    {11, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'W', Command::Play, false, "Ctrl+Alt+W"},
-    {12, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'E', Command::Pause, false, "Ctrl+Alt+E"},
-    {13, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'R', Command::Next, false, "Ctrl+Alt+R"},
 };
+const int kFirstCustomId = 10;
+const Command kCustomCommands[wimanp::kHotkeyCount] = {Command::Play, Command::Pause, Command::Next,
+                                                       Command::Previous};
+
+// Virtual-key code for a canonical key name (core/hotkey.h); 0 if unknown.
+UINT vkForKey(const std::string& k) {
+  if (k.size() == 1) return (UINT)(unsigned char)k[0];  // 'A'..'Z' and '0'..'9' are their own codes
+  if (k[0] == 'F' && k.size() <= 3 && k[1] >= '0' && k[1] <= '9') return VK_F1 + (UINT)std::atoi(k.c_str() + 1) - 1;
+  static const std::pair<const char*, UINT> names[] = {
+      {"Space", VK_SPACE}, {"Left", VK_LEFT},   {"Right", VK_RIGHT},  {"Up", VK_UP},
+      {"Down", VK_DOWN},   {"Home", VK_HOME},   {"End", VK_END},      {"PageUp", VK_PRIOR},
+      {"PageDown", VK_NEXT}, {"Insert", VK_INSERT}, {"Delete", VK_DELETE}};
+  for (auto& n : names)
+    if (k == n.first) return n.second;
+  return 0;
+}
 
 // --------------------------------------------------------------- registry helpers
 
@@ -141,7 +155,10 @@ class WinPlatform : public Platform {
   }
 
   bool acquireSingleInstance() override {
-    mutex_ = CreateMutexW(nullptr, FALSE, kMutexName);
+    // A run with its own settings folder (WIMANP_CONFIG_DIR, used for tests) is its own
+    // instance, so it neither blocks nor forwards to the user's running player.
+    const bool isolated = SDL_getenv("WIMANP_CONFIG_DIR") != nullptr;
+    mutex_ = CreateMutexW(nullptr, FALSE, isolated ? L"Local\\WimAnp.SingleInstance.Isolated" : kMutexName);
     if (mutex_ && GetLastError() == ERROR_ALREADY_EXISTS) return false;
     createIpcWindow();
     return true;
@@ -216,18 +233,38 @@ class WinPlatform : public Platform {
     Shell_NotifyIconW(NIM_MODIFY, &nid);
   }
 
+  void setHotkeyBindings(const wimanp::Hotkey* bindings) override {
+    for (int i = 0; i < wimanp::kHotkeyCount; ++i) bindings_[i] = bindings[i];
+  }
+
+  bool hotkeyActive(int action) const override {
+    return std::find(registered_.begin(), registered_.end(), kFirstCustomId + action) != registered_.end();
+  }
+
   void setGlobalHotkeys(bool mediaKeys, bool extraHotkeys) override {
     unregisterHotkeys();
     pending_.clear();
+    defs_.assign(std::begin(kMediaKeys), std::end(kMediaKeys));
+    for (int i = 0; i < wimanp::kHotkeyCount; ++i) {
+      const wimanp::Hotkey& b = bindings_[i];
+      const UINT vk = wimanp::hotkeyValid(b) ? vkForKey(b.key) : 0;
+      if (!vk) continue;
+      UINT mods = MOD_NOREPEAT;
+      if (b.mods & wimanp::kHotkeyCtrl) mods |= MOD_CONTROL;
+      if (b.mods & wimanp::kHotkeyAlt) mods |= MOD_ALT;
+      if (b.mods & wimanp::kHotkeyShift) mods |= MOD_SHIFT;
+      if (b.mods & wimanp::kHotkeyWin) mods |= MOD_WIN;
+      defs_.push_back({kFirstCustomId + i, mods, vk, kCustomCommands[i], false, wimanp::hotkeyToString(b)});
+    }
     if (!ipcWnd_) return;
-    for (auto& h : kHotkeys) {
+    for (auto& h : defs_) {
       if (h.media ? !mediaKeys : !extraHotkeys) continue;
       if (RegisterHotKey(ipcWnd_, h.id, h.mods, h.vk)) {
         registered_.push_back(h.id);
-        std::fprintf(stderr, "[platform] global key %s registered\n", h.name);
+        std::fprintf(stderr, "[platform] global key %s registered\n", h.name.c_str());
       } else {
         pending_.push_back(h.id);
-        std::fprintf(stderr, "[platform] global key %s is in use by another program; will retry\n", h.name);
+        std::fprintf(stderr, "[platform] global key %s is in use by another program; will retry\n", h.name.c_str());
       }
     }
     lastRetry_ = GetTickCount64();
@@ -239,11 +276,11 @@ class WinPlatform : public Platform {
     lastRetry_ = GetTickCount64();
     for (auto it = pending_.begin(); it != pending_.end();) {
       const HotkeyDef* h = nullptr;
-      for (auto& d : kHotkeys)
+      for (auto& d : defs_)
         if (d.id == *it) h = &d;
       if (h && RegisterHotKey(ipcWnd_, h->id, h->mods, h->vk)) {
         registered_.push_back(h->id);
-        std::fprintf(stderr, "[platform] global key %s registered\n", h->name);
+        std::fprintf(stderr, "[platform] global key %s registered\n", h->name.c_str());
         it = pending_.erase(it);
       } else {
         ++it;
@@ -483,7 +520,7 @@ class WinPlatform : public Platform {
         return TRUE;
       }
       if (msg == WM_HOTKEY) {
-        for (auto& h : kHotkeys)
+        for (auto& h : self->defs_)
           if (h.id == (int)wp) self->commands_.push_back(h.cmd);
         return 0;
       }
@@ -510,6 +547,8 @@ class WinPlatform : public Platform {
   bool trayShown_ = false;
   UINT taskbarCreatedMsg_ = 0;
   std::string tooltip_ = "WimAnp";
+  std::vector<HotkeyDef> defs_;  // media keys plus the configured hotkeys
+  wimanp::Hotkey bindings_[wimanp::kHotkeyCount];
   std::vector<int> registered_;
   std::vector<int> pending_;  // hotkeys that failed to register (retried)
   ULONGLONG lastRetry_ = 0;

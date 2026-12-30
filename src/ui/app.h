@@ -26,7 +26,8 @@ struct Layout {
   SDL_FRect prev, play, stop, next, shuffle, repeat, options;
   SDL_FRect seek;
   float dividerY = 0;
-  SDL_FRect collapseBtn;
+  float divider2Y = 0;         // second separator, below the strip (playlist open)
+  SDL_FRect visBtn, collapseBtn;  // "vis" (spectrum) and "list" (playlist) toggles
   SDL_FRect btn1, btn2, btn3;  // save/load/clear (or save/close in options)
   SDL_FRect list, listInner, scrollTrack;
   SDL_FRect grip;
@@ -35,7 +36,7 @@ struct Layout {
 
 enum class Hit {
   None, Minimize, Close, Info, Time, Volume, Prev, Play, Stop, Next, Shuffle, Repeat, Options, Seek,
-  Collapse, Btn1, Btn2, Btn3, Scrollbar, List, OptionsPanel, Panel
+  Vis, Collapse, Btn1, Btn2, Btn3, Scrollbar, List, OptionsPanel, Panel
 };
 
 // Panels shown over the playlist area (on top of Options when that is open).
@@ -63,7 +64,7 @@ struct Popup {
 // Options panel model: sections of items, built from small descriptors so new options
 // only need a new entry in buildOptions().
 struct OptionItem {
-  enum Kind { Color, Choice, Toggle, Buttons } kind;
+  enum Kind { Color, Choice, Toggle, Buttons, Hotkey } kind;
   std::string label;
   OptionItem(Kind k, std::string l) : kind(k), label(std::move(l)) {}
   int colorIndex = 0;                                    // Color
@@ -75,6 +76,8 @@ struct OptionItem {
   std::function<void(bool)> set;                         // Toggle
   std::vector<std::pair<std::string, std::function<void()>>> buttons;  // Buttons
   std::function<std::string()> status;                   // Buttons: status text
+  int hotkeyIndex = 0;                                   // Hotkey: wimanp::HotkeyAction
+  std::function<bool()> visible;                         // any kind: unset = always shown
 };
 struct OptionSection {
   std::string title;
@@ -101,9 +104,22 @@ class App {
   void updateScale();
   void computeLayout();
   float minWidthPx() const;
-  float collapsedHeightPx() const;
+  // Vertical arrangement for a window height: spectrum height, and the height the open
+  // playlist section adds below the button strip (see app.cpp).
+  struct Vertical {
+    float spec = 0, listSpan = 0;
+  };
+  Vertical verticalFor(float logicalH) const;
+  float windowLogicalH() const;
+  void setWindowLogicalH(float h);
+  void settleVertical();
   void applyWindowLimits();
   void setCollapsed(bool c);
+  void setVisOpen(bool on);
+  bool panelShowing() const { return optionsOpen_ || overlay_ != Overlay::None; }
+  void panelOpened();
+  void panelClosed();
+  void fitPanelToContent();
   SDL_HitTestResult hitTestWindow(const SDL_Point* p);
   static SDL_HitTestResult SDLCALL hitTestCb(SDL_Window* w, const SDL_Point* p, void* data);
   void toPixels(float& x, float& y) const;
@@ -134,6 +150,9 @@ class App {
   void openTrackInfo(const std::string& location, uint64_t trackId);
   void drawTrackInfo();
   void panelWheel(float dy);
+  void drawPanelScrollbar(float scroll);
+  void drawScrollbar(float content, float view, float scroll);
+  void drawVolumeValue();
   void removeMenuTrack();
 
   // ---- drawing (app.cpp)
@@ -146,7 +165,7 @@ class App {
   void drawSlider(const SDL_FRect& track, float frac, bool enabled);
   float thumbWidthPx() const;  // odd number of pixels so the centre line is exact
   void drawButton(Hit id, const SDL_FRect& r, Icon icon, bool activated);
-  void drawSmallButton(Hit id, const SDL_FRect& r, const std::string& label);
+  void drawSmallButton(Hit id, const SDL_FRect& r, const std::string& label, bool activated = false);
   void drawPlaylist();
   void drawPopup();
   void drawGrip();
@@ -191,6 +210,9 @@ class App {
   void commitColorEdit(bool apply);
   void optionsTextInput(const char* text);
   bool optionsKey(const SDL_KeyboardEvent& k);
+  void beginHotkeyCapture(int action);
+  void endHotkeyCapture();
+  void applyHotkeys();
   void scanFontsStep();
   std::vector<std::string> fontChoices();
 
@@ -211,7 +233,20 @@ class App {
   bool running_ = true;
   bool hiddenToTray_ = false;
   bool collapsed_ = false;
-  int expandedHLogical_ = 620;
+  // Vertical state (logical px). Two sections open and close independently: the spectrum
+  // ("vis", specH_ tall) and the playlist ("list", adding listExtra_ to the window).
+  bool visOpen_ = true;
+  float specH_ = 79;
+  float listExtra_ = 400;
+  bool resizingSelf_ = false;   // changing the window size ourselves: size and state are out of step
+  int limitsKey_ = -1;          // state the current window size limits were set for
+  // Options / About / Track Info opened while the playlist was closed: the section was
+  // opened for them, is sized to their content and closes again with them.
+  bool panelAutoOpened_ = false;
+  bool fitPanelPending_ = false;
+  int panelShift_ = 0, panelHomeY_ = 0;  // window moved up to make room for a panel
+  float panelContentPx_ = 0, panelViewPx_ = 0;  // scrolling extent of the panel shown (set while drawing)
+  float panelNeedListPx_ = 0;   // list height that shows the whole panel (set while drawing)
   uint64_t lastTicks_ = 0;
   // info field scrolling: offset in pixels; auto-scroll pauses until infoPauseUntil_ (seconds)
   float infoScroll_ = 0;
@@ -227,6 +262,7 @@ class App {
       Drag::None;
   float dragStartX_ = 0;
   float seekPreview_ = -1;
+  uint64_t volumeShownUntil_ = 0;  // ticks: the volume readout stays up briefly after a wheel change
   float dragStartY_ = 0, dragOffset_ = 0;
   float mouseX_ = -1, mouseY_ = -1;
   int anchorRow_ = -1;
@@ -256,7 +292,6 @@ class App {
 
   // options panel
   bool optionsOpen_ = false;
-  bool optionsExpandedFromCollapsed_ = false;
   std::vector<OptionSection> optionSections_;
   float optionsScroll_ = 0;
   struct OptHit {
@@ -268,6 +303,9 @@ class App {
   uint32_t editOrig_ = 0;
   std::string editText_;
   std::string shellStatus_;
+  bool hotkeyConfigOpen_ = false;  // the four hotkey rows are unfolded
+  int hotkeyCapture_ = -1;         // action whose combination is being recorded
+  std::string hotkeyHint_;
   std::vector<std::pair<std::string, std::string>> fonts_;  // (family, path)
   std::vector<std::string> fontScanQueue_;
   bool fontScanStarted_ = false;
@@ -289,6 +327,7 @@ class App {
   bool showMenuAtStart_ = false;
   int pickerAtStart_ = -1;
   int widthAtStart_ = 0;
+  std::string pressAtStart_;
 };
 
 }  // namespace ui

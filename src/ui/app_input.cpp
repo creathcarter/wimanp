@@ -120,7 +120,8 @@ Hit App::hitTest(float x, float y) const {
   const std::pair<Hit, const SDL_FRect*> buttons[] = {
       {Hit::Prev, &L_.prev},       {Hit::Play, &L_.play},       {Hit::Stop, &L_.stop},
       {Hit::Next, &L_.next},       {Hit::Shuffle, &L_.shuffle}, {Hit::Repeat, &L_.repeat},
-      {Hit::Options, &L_.options}, {Hit::Collapse, &L_.collapseBtn}, {Hit::Btn1, &L_.btn1}};
+      {Hit::Options, &L_.options}, {Hit::Collapse, &L_.collapseBtn}, {Hit::Vis, &L_.visBtn},
+      {Hit::Btn1, &L_.btn1}};
   for (auto& b : buttons)
     if (inRect(*b.second, x, y)) return b.first;
   bool overlay = overlay_ != Overlay::None;
@@ -128,9 +129,12 @@ Hit App::hitTest(float x, float y) const {
   if (!overlay && inRect(L_.btn3, x, y)) return Hit::Btn3;
   if (inRect(inflate(L_.seek, gfx_.px(2), gfx_.px(5)), x, y)) return Hit::Seek;
   if (!collapsed_ && L_.list.h > 0) {
+    const bool panelBar = panelContentPx_ > panelViewPx_ && inRect(inflate(L_.scrollTrack, gfx_.px(5), 0), x, y);
     if (overlay) {
+      if (panelBar) return Hit::Scrollbar;
       if (inRect(L_.list, x, y)) return Hit::Panel;
     } else if (optionsOpen_) {
+      if (panelBar) return Hit::Scrollbar;
       if (inRect(L_.list, x, y)) return Hit::OptionsPanel;
     } else {
       if (inRect(inflate(L_.scrollTrack, gfx_.px(5), 0), x, y)) return Hit::Scrollbar;
@@ -198,6 +202,7 @@ void App::onMouseDown(float x, float y, int button, int clicks, SDL_Keymod mods)
   }
   Hit h = hitTest(x, y);
   if (editColor_ >= 0 && h != Hit::OptionsPanel) commitColorEdit(true);
+  if (hotkeyCapture_ >= 0 && h != Hit::OptionsPanel) endHotkeyCapture();
   if (button == SDL_BUTTON_RIGHT) {
     showContextMenu(x, y, h);  // anywhere in the window
     return;
@@ -205,7 +210,7 @@ void App::onMouseDown(float x, float y, int button, int clicks, SDL_Keymod mods)
   if (button != SDL_BUTTON_LEFT) return;
   switch (h) {
     case Hit::Minimize: case Hit::Close: case Hit::Prev: case Hit::Play: case Hit::Stop: case Hit::Next:
-    case Hit::Shuffle: case Hit::Repeat: case Hit::Options: case Hit::Collapse:
+    case Hit::Shuffle: case Hit::Repeat: case Hit::Options: case Hit::Collapse: case Hit::Vis:
     case Hit::Btn1: case Hit::Btn2: case Hit::Btn3:
       pressed_ = h;
       pressedInside_ = true;
@@ -230,18 +235,19 @@ void App::onMouseDown(float x, float y, int button, int clicks, SDL_Keymod mods)
       }
       break;
     case Hit::Scrollbar: {
-      float content = listContentHeight(), view = L_.listInner.h;
+      // The playlist's bar, or the bar of the panel shown in its place.
+      const bool panel = panelShowing();
+      float& scroll = !panel ? listScroll_ : overlay_ != Overlay::None ? panelScroll_ : optionsScroll_;
+      float content = panel ? panelContentPx_ : listContentHeight(), view = panel ? panelViewPx_ : L_.listInner.h;
       if (content > view) {
         float thumbH = std::max(gfx_.px(20), L_.scrollTrack.h * view / content);
         float range = L_.scrollTrack.h - thumbH;
-        float thumbY = L_.scrollTrack.y + range * listScroll_ / (content - view);
-        if (y < thumbY || y > thumbY + thumbH) {
-          listScroll_ = (y - L_.scrollTrack.y - thumbH / 2) / std::max(1.0f, range) * (content - view);
-          clampScroll();
-        }
+        float thumbY = L_.scrollTrack.y + range * scroll / (content - view);
+        if (y < thumbY || y > thumbY + thumbH)
+          scroll = std::clamp((y - L_.scrollTrack.y - thumbH / 2) / std::max(1.0f, range), 0.0f, 1.0f) * (content - view);
         drag_ = Drag::Scroll;
         dragStartY_ = y;
-        dragOffset_ = listScroll_;
+        dragOffset_ = scroll;
       }
       break;
     }
@@ -332,11 +338,12 @@ void App::onMouseMove(float x, float y) {
     case Drag::Volume: setVolumeFromX(x); break;
     case Drag::Seek: seekPreview_ = seekFracFromX(x); break;
     case Drag::Scroll: {
-      float content = listContentHeight(), view = L_.listInner.h;
+      const bool panel = panelShowing();
+      float& scroll = !panel ? listScroll_ : overlay_ != Overlay::None ? panelScroll_ : optionsScroll_;
+      float content = panel ? panelContentPx_ : listContentHeight(), view = panel ? panelViewPx_ : L_.listInner.h;
       float thumbH = std::max(gfx_.px(20), L_.scrollTrack.h * view / std::max(1.0f, content));
       float range = std::max(1.0f, L_.scrollTrack.h - thumbH);
-      listScroll_ = dragOffset_ + (y - dragStartY_) * (content - view) / range;
-      clampScroll();
+      scroll = std::clamp(dragOffset_ + (y - dragStartY_) * (content - view) / range, 0.0f, std::max(0.0f, content - view));
       break;
     }
     case Drag::RowsPending:
@@ -392,6 +399,7 @@ void App::onWheel(float x, float y, float dy) {
     return;
   }
   Hit h = hitTest(x, y);
+  if (h == Hit::Scrollbar && panelShowing()) h = overlay_ != Overlay::None ? Hit::Panel : Hit::OptionsPanel;
   if (h == Hit::List || h == Hit::Scrollbar) {
     listScroll_ -= dy * 3 * L_.rowH;
     clampScroll();
@@ -401,16 +409,28 @@ void App::onWheel(float x, float y, float dy) {
     panelWheel(dy);
   } else if (inRect(L_.controls, x, y)) {
     setVolume(player_->volume() + dy * 0.05f);
+    volumeShownUntil_ = SDL_GetTicks() + 1000;  // show the readout for a second
   } else if (h == Hit::Seek && player_->seekable()) {
     player_->seek(std::max(0.0, player_->position() + dy * 5));
   }
 }
 
 void App::onKey(const SDL_KeyboardEvent& k) {
-  // No in-window shortcuts: only text entry in Options and the hardware media keys
-  // (which arrive here when the global registration is held by another program).
+  // Text entry and hotkey recording in Options come first. Otherwise the only in-window
+  // keys are Escape (back out of a menu or panel), Delete (remove the selected tracks) and
+  // the hardware media keys (which arrive here when the global registration is held by
+  // another program).
   if (optionsKey(k)) return;
   switch (k.key) {
+    case SDLK_ESCAPE:
+      // What the panel's "close" button does: back to the playlist, or to a closed section.
+      if (popup_.open) popup_.open = false;
+      else if (overlay_ != Overlay::None) closeOverlay();
+      else if (optionsOpen_) closeOptions(false);
+      break;
+    case SDLK_DELETE:
+      if (!collapsed_ && !panelShowing() && !popup_.open && playlist_.selectedCount() > 0) removeSelected();
+      break;
     case SDLK_MEDIA_PLAY_PAUSE: playPause(); break;
     case SDLK_MEDIA_PLAY: play(); break;
     case SDLK_MEDIA_PAUSE: pause(); break;
@@ -439,10 +459,21 @@ void App::activate(Hit h) {
         if (!optionsOpen_) openOptions();
       }
       break;
+    case Hit::Vis: setVisOpen(!visOpen_); break;
     case Hit::Collapse:
-      overlay_ = Overlay::None;
-      if (optionsOpen_) closeOptions(false);
-      setCollapsed(!collapsed_);
+      if (panelShowing()) {
+        // Showing Options / About / Track Info: put them away and close the section; the
+        // playlist is what appears the next time it opens.
+        panelAutoOpened_ = true;
+        if (overlay_ != Overlay::None) {
+          overlay_ = Overlay::None;
+          panelScroll_ = 0;
+        }
+        if (optionsOpen_) closeOptions(false);
+        else panelClosed();
+      } else {
+        setCollapsed(!collapsed_);
+      }
       break;
     case Hit::Btn1:
       if (overlay_ != Overlay::None) closeOverlay();

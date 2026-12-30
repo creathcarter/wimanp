@@ -12,6 +12,8 @@ namespace wimanp {
 
 static const char* kColorKeys[4] = {"color_background", "color_accent", "color_panel", "color_text"};
 
+const char* kHotkeyKeys[kHotkeyCount] = {"hotkey_play", "hotkey_pause", "hotkey_next", "hotkey_previous"};
+
 bool Settings::load(const std::string& path) {
   std::vector<char> data;
   if (!readFileBytes(path, data)) return false;
@@ -43,11 +45,15 @@ bool Settings::load(const std::string& path) {
   if (volume > 1) volume = 1;
   minimizeToTray = b("minimize_to_tray", minimizeToTray);
   globalHotkeys = b("global_hotkeys", globalHotkeys);
+  for (int h = 0; h < kHotkeyCount; ++h)
+    if (has(kHotkeyKeys[h])) hotkeyFromString(kv[kHotkeyKeys[h]], hotkeys[h]);  // invalid: keep the default
   shuffle = b("shuffle", shuffle);
   repeat = b("repeat", repeat);
   windowW = i("window_w", 0);
   windowH = i("window_h", 0);
   collapsed = b("collapsed", collapsed);
+  spectrumH = i("spectrum_h", -1);
+  visOpen = b("vis_open", spectrumH != 0);
   infoMode = i("info_mode", 0);
   timeRemaining = b("time_remaining", false);
   currentIndex = i("current_index", -1);
@@ -73,11 +79,14 @@ bool Settings::save(const std::string& path) const {
     f << "volume=" << buf << "\n";
     f << "minimize_to_tray=" << (minimizeToTray ? 1 : 0) << "\n";
     f << "global_hotkeys=" << (globalHotkeys ? 1 : 0) << "\n";
+    for (int h = 0; h < kHotkeyCount; ++h) f << kHotkeyKeys[h] << "=" << hotkeyToString(hotkeys[h]) << "\n";
     f << "shuffle=" << (shuffle ? 1 : 0) << "\n";
     f << "repeat=" << (repeat ? 1 : 0) << "\n";
     f << "window_w=" << windowW << "\n";
     f << "window_h=" << windowH << "\n";
     f << "collapsed=" << (collapsed ? 1 : 0) << "\n";
+    f << "spectrum_h=" << spectrumH << "\n";
+    f << "vis_open=" << (visOpen ? 1 : 0) << "\n";
     f << "info_mode=" << infoMode << "\n";
     f << "time_remaining=" << (timeRemaining ? 1 : 0) << "\n";
     f << "current_index=" << currentIndex << "\n";

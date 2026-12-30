@@ -72,6 +72,17 @@ README, a `portable.txt` marker and a `licenses` folder with the licence texts o
 third-party components (listed in `THIRD-PARTY.txt`). It downloads the libvorbis
 release once, because MSYS2's libvorbis package ships no licence file.
 
+```
+bash scripts/make-installer.sh
+```
+
+then packs that folder as `dist/WimAnp-<version>-portable.zip` and builds
+`dist/WimAnp-<version>-setup.exe` with NSIS (`pacman -S mingw-w64-ucrt-x86_64-nsis`; script
+in `installer/wimanp.nsi`). The installer is per-user and needs no administrator rights:
+files go to `%LOCALAPPDATA%\Programs\WimAnp`, settings to `%APPDATA%\WimAnp`, with a Start
+Menu shortcut, an optional desktop shortcut and an entry in Windows' installed apps. The
+version number comes from `src/core/version.h`.
+
 ## Run
 
 ```
@@ -87,7 +98,7 @@ The environment variable `WIMANP_CONFIG_DIR` overrides both (useful for test run
 
 Diagnostic options: `--log <file>`, `--status-every <sec>`, `--quit-after <sec>`,
 `--screenshot <file.bmp>` with `--screenshot-at <sec>`, `--width <logical px>`, `--show-options`,
-`--show-picker <0-3>`, `--show-about`, `--show-track-info`, `--show-menu`.
+`--show-picker <0-3>`, `--show-about`, `--show-track-info`, `--show-menu`, `--press <vis|list|volume|config|escape|delete>`.
 
 ## Controls
 
@@ -95,15 +106,23 @@ Diagnostic options: `--log <file>`, `--status-every <sec>`, `--quit-after <sec>`
   Click the time to toggle elapsed/remaining.
 - Playlist: double-click plays, drag rows (or a multi-row selection) to reorder,
   Ctrl/Shift-click to select.
-- Right-click anywhere: Add Track, Remove Track, Track Info, Save Playlist, Clear Playlist,
-  Options, About.
+- Right-click anywhere: Add Track, Remove Track, Track Info, Save Playlist, Load Playlist,
+  Clear Playlist, Options, About.
 - Drop files, folders or playlists onto the window to add them. Adding never starts
   playback; only an explicit play does.
-- Keyboard: WimAnp has no in-window shortcuts. Global keys: the hardware media keys, plus
-  Ctrl+Alt+Q previous, Ctrl+Alt+W play, Ctrl+Alt+E pause, Ctrl+Alt+R next (the Ctrl+Alt set
-  can be turned off in Options).
-- The window can be narrowed down to the width of the control column; the info field and
-  spectrum are hidden when there is no room for them.
+- Keyboard, in the window: Delete removes the selected tracks; Escape backs out of Options,
+  About and Track Info (like their "close" button). Global keys: the hardware media keys,
+  plus four hotkeys that work from any program: Ctrl+Alt+W play, Ctrl+Alt+E pause,
+  Ctrl+Alt+R next, Ctrl+Alt+Q previous. They can be switched off in Options, and "config"
+  there changes them: click a field and press the new combination (Ctrl, Alt or Win, with
+  or without Shift, plus one key).
+- The strip under the controls has `vis` and `list` at the right: they open and close the
+  spectrum and the playlist independently. Vertical resizing goes to the playlist when it
+  is open, otherwise to the spectrum (full height down to one row); a section dragged
+  smaller than its minimum closes. With both closed the height is fixed. The window never
+  gets narrower than the control row, and the volume slider takes up any extra width.
+- Options, About and Track Info appear in the playlist section. If it is closed, it opens
+  to fit them and closes again with them.
 - Options (gear): colours (hex or the picker that unfolds from a swatch), font, output device,
-  ReplayGain, tray, hotkeys, Explorer integration (register/unregister, current user only;
+  ReplayGain, tray, hotkeys and their combinations, Explorer integration (register/unregister, current user only;
   Windows then asks you to confirm WimAnp in Settings > Default apps). save / reset / close.
